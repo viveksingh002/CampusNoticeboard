@@ -1,6 +1,6 @@
 
 
-# 📌 Campus Noticeboard: Lost & Found Portal
+# 📌 Campus Noticeboard
 
 A web portal where college students can report lost or found items, claim them, chat with each other and arrange a safe handover. The interface is designed like a college cork noticeboard.
 
