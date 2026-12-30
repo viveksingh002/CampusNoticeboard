@@ -1,0 +1,13 @@
+{
+  "name": "lost-and-found-portal",
+  "version": "1.0.0",
+  "description": "College Lost & Found Portal",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
