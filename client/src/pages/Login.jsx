@@ -124,7 +124,7 @@ export default function Login({ setMe }) {
           </form>
 
           <p className="demo-note">
-            {mode === 'login' && <>Just looking around? Demo account: <code>demo@college.edu</code> / <code>demo1234</code></>}
+            {/* {mode === 'login' && <>Just looking around? Demo account: <code>demo@college.edu</code> / <code>demo1234</code></>} */}
             {mode === 'register' && 'Your phone number is shown only to the other person after a claim is accepted.'}
             {(mode === 'forgot' || mode === 'reset') && 'We will email you a 6-digit code. It works for 10 minutes.'}
           </p>
