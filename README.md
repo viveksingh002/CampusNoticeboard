@@ -1,8 +1,8 @@
-
-
 # 📌 Campus Noticeboard
 
 A web portal where college students can report lost or found items, claim them, chat with each other and arrange a safe handover. The interface is designed like a college cork noticeboard.
+
+**Live demo:** https://campusnoticeboards.vercel.app
 
 ## Table of Contents
 
@@ -19,7 +19,8 @@ A web portal where college students can report lost or found items, claim them, 
 
 ## Features
 
-- User registration, login, logout and password reset
+- Sign up with email OTP verification
+- Login, logout and password reset by email
 - Post lost or found items with a photo, category, date and place
 - Automatic photo resizing before upload
 - Search items and filter by type and status
@@ -44,11 +45,13 @@ A web portal where college students can report lost or found items, claim them, 
 
 ## Tech Stack
 
-| Layer    | Technology                     |
-| -------- | ------------------------------ |
-| Frontend | React, React Router, Vite, CSS |
-| Backend  | Node.js                        |
-| Database | SQLite                         |
+| Layer      | Technology                     |
+| ---------- | ------------------------------ |
+| Frontend   | React, React Router, Vite, CSS |
+| Backend    | Node.js, Express               |
+| Database   | MongoDB Atlas                  |
+| Email      | Nodemailer with Gmail          |
+| Deployment | Vercel                         |
 
 ## Project Structure
 
@@ -74,8 +77,10 @@ CampusNoticeboard/
 
 ### Requirements
 
-- Node.js 22.16 or later
+- Node.js 22
 - Git
+- A MongoDB database
+- A Gmail account with an App Password (for emails)
 
 ### Installation
 
@@ -83,6 +88,19 @@ CampusNoticeboard/
 git clone https://github.com/viveksingh002/CampusNoticeboard.git
 cd CampusNoticeboard
 npm install
+```
+
+Create a `.env` file in the main folder:
+
+```
+MONGODB_URI=your_mongodb_connection_string
+GMAIL_USER=your_email@gmail.com
+GMAIL_APP_PASSWORD=your_app_password
+```
+
+Then start the server:
+
+```bash
 npm start
 ```
 
@@ -125,7 +143,8 @@ All endpoints start with `/api`.
 
 | Method | Endpoint                | Purpose                |
 | ------ | ----------------------- | ---------------------- |
-| POST   | `/register`           | Create an account      |
+| POST   | `/otp/send`           | Email a sign up OTP    |
+| POST   | `/otp/verify`         | Verify OTP and sign up |
 | POST   | `/login`              | Log in                 |
 | POST   | `/logout`             | Log out                |
 | POST   | `/forgot-password`    | Request a reset code   |
@@ -135,6 +154,7 @@ All endpoints start with `/api`.
 | GET    | `/items`              | List and search items  |
 | POST   | `/items`              | Post an item           |
 | GET    | `/items/:id`          | Item details           |
+| GET    | `/items/:id/image`    | Item photo             |
 | PUT    | `/items/:id`          | Edit an item           |
 | DELETE | `/items/:id`          | Delete an item         |
 | POST   | `/items/:id/claims`   | Claim an item          |
@@ -147,8 +167,9 @@ All endpoints start with `/api`.
 
 ## Known Limitations
 
-- This is a college project intended to run locally.
-- If no email service is set up, the password reset code is shown on screen. This must be fixed before deploying online.
+- This is a college project.
+- Emails are sent from a single Gmail account, which has a daily sending limit.
+- Without email settings, codes are shown on screen during local development only.
 - Chat refreshes every 3 seconds instead of using a live connection.
 
 ## Author
