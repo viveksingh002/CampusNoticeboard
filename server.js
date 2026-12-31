@@ -1,4 +1,5 @@
 import express from 'express';
+import nodemailer from 'nodemailer';
 import { MongoClient } from 'mongodb';
 import { randomBytes, randomInt, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 import path from 'node:path';
@@ -55,6 +56,7 @@ const items = () => db.collection('items');
 const claimsCol = () => db.collection('claims');
 const messagesCol = () => db.collection('messages');
 const resets = () => db.collection('password_resets');
+const otps = () => db.collection('email_otps');
 
 // Numeric ids (1, 2, 3 ...), so the frontend keeps working without any change.
 async function nextId(name) {
@@ -326,32 +328,96 @@ app.get('/api/me', (req, res) => {
   res.json({ user: req.user ? publicUser(req.user) : null });
 });
 
-app.post('/api/register', async (req, res) => {
-  const name = clean(req.body.name, 60);
-  const email = clean(req.body.email, 120).toLowerCase();
-  const phoneRaw = clean(req.body.phone, 20);
+// Checks the sign up form. Returns an error message, or the clean values.
+function signupDetails(body) {
+  const name = clean(body.name, 60);
+  const phoneRaw = clean(body.phone, 20);
   const phone = normalizePhone(phoneRaw);
-  const password = typeof req.body.password === 'string' ? req.body.password : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  if (name.length < 2) return { error: 'Please enter your full name.' };
+  if (!/^[0-9+\-\s]{7,15}$/.test(phoneRaw) || phone.length < 7) return { error: 'Please enter a valid phone number.' };
+  if (password.length < 6) return { error: 'Password must be at least 6 characters.' };
+  return { name, phone, password };
+}
 
-  if (name.length < 2) return fail(res, 400, 'Please enter your full name.');
+const EMAIL_TAKEN = 'An account with this email already exists. Please log in.';
+
+// Sign up, step 1: check the form and email a 6-digit OTP.
+app.post('/api/otp/send', rateLimit('otp-send', 5, 15 * 60 * 1000), async (req, res) => {
+  const email = clean(req.body.email, 120).toLowerCase();
   if (!isValidEmail(email)) return fail(res, 400, 'Please enter a valid email address.');
-  if (!/^[0-9+\-\s]{7,15}$/.test(phoneRaw) || phone.length < 7 || phone.length > 15) {
-    return fail(res, 400, 'Please enter a valid phone number.');
+  const details = signupDetails(req.body);
+  if (details.error) return fail(res, 400, details.error);
+  if (await users().findOne({ email })) return fail(res, 409, EMAIL_TAKEN);
+  if (ON_VERCEL && !emailConfigured()) return fail(res, 503, 'Email service is not set up yet.');
+
+  // The limits are kept in the database, so they also work across Vercel instances.
+  const previous = await otps().findOne({ _id: email });
+  const t = Date.now();
+  const sameHour = previous && t - previous.window_start < 60 * 60 * 1000;
+  if (previous && t - previous.sent_at < RESET_RESEND_COOLDOWN_MS) {
+    return fail(res, 429, 'Please wait one minute before asking for another OTP.');
   }
-  if (password.length < 6) return fail(res, 400, 'Password must be at least 6 characters.');
+  if (sameHour && previous.sent_count >= OTP_MAX_PER_HOUR) {
+    return fail(res, 429, 'Too many OTP requests. Please try again after an hour.');
+  }
 
-  const taken = 'An account with this email already exists. Please log in.';
-  if (await users().findOne({ email })) return fail(res, 409, taken);
-
-  let id;
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  const salt = randomBytes(8).toString('hex');
+  let result;
   try {
-    id = await insert('users', { name, email, phone, password_hash: hashPassword(password), created_at: now() });
+    result = await sendCodeEmail(email, code, 'sign up OTP');
   } catch (err) {
-    if (err.code === 11000) return fail(res, 409, taken);
-    throw err;
+    console.error('OTP email failed:', err.message);
+    return fail(res, 502, 'Could not send the email right now. Please try again.');
   }
-  const token = await createSession(res, id);
+
+  await otps().updateOne(
+    { _id: email },
+    {
+      $set: {
+        code_hash: `${salt}:${hashResetCode(salt, code)}`,
+        expires_at: t + RESET_CODE_TTL_MS,
+        attempts: 0,
+        sent_at: t,
+        window_start: sameHour ? previous.window_start : t,
+        sent_count: sameHour ? previous.sent_count + 1 : 1,
+      },
+    },
+    { upsert: true }
+  );
+  // Without email settings (only on your own computer) the OTP is shown on screen.
+  res.json({ ok: true, ...(result.sent ? {} : { dev_code: code }) });
+});
+
+// Sign up, step 2: the account is created only if the OTP is correct.
+app.post('/api/otp/verify', rateLimit('otp-verify', 15, 15 * 60 * 1000), async (req, res) => {
+  const email = clean(req.body.email, 120).toLowerCase();
+  const code = clean(req.body.code, 10).replace(/\D/g, '');
+  const invalid = 'This OTP is wrong or has expired.';
+  if (!isValidEmail(email) || !/^\d{6}$/.test(code)) return fail(res, 400, 'Please enter the 6-digit OTP.');
+
+  const row = await otps().findOne({ _id: email });
+  if (!row || !row.code_hash || row.expires_at <= Date.now() || row.attempts >= RESET_CODE_MAX_ATTEMPTS) {
+    return fail(res, 400, invalid);
+  }
+  const [salt, hash] = row.code_hash.split(':');
+  if (!timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(hashResetCode(salt, code), 'hex'))) {
+    await otps().updateOne({ _id: email }, { $inc: { attempts: 1 } });
+    return fail(res, 400, invalid);
+  }
+
+  const details = signupDetails(req.body);
+  if (details.error) return fail(res, 400, details.error);
+  if (await users().findOne({ email })) return fail(res, 409, EMAIL_TAKEN);
+  const { name, phone, password } = details;
+  const id = await insert('users', { name, email, phone, password_hash: hashPassword(password), created_at: now() });
   const user = await users().findOne({ _id: id });
+
+  // The OTP can be used only once.
+  await otps().updateOne({ _id: email }, { $unset: { code_hash: '' } });
+  clearRateLimit(res);
+  const token = await createSession(res, user._id);
   res.status(201).json({ user: publicUser(user), token });
 });
 
@@ -372,7 +438,7 @@ app.post('/api/forgot-password', rateLimit('forgot', 5, 15 * 60 * 1000), async (
   if (!isValidEmail(email)) return fail(res, 400, 'Please enter a valid email address.');
 
   // On the public site the code is never shown on screen, so without an email service reset is off.
-  if (ON_VERCEL && !process.env.RESEND_API_KEY) {
+  if (ON_VERCEL && !emailConfigured()) {
     return fail(res, 503, 'Password reset is not available right now. Please contact the administrator.');
   }
 
@@ -400,7 +466,7 @@ app.post('/api/forgot-password', rateLimit('forgot', 5, 15 * 60 * 1000), async (
 
   let result;
   try {
-    result = await sendResetCodeEmail(email, code);
+    result = await sendCodeEmail(email, code, 'password reset code');
   } catch (err) {
     console.error('Reset email failed:', err.message);
     return fail(res, 502, 'Could not send the email right now. Please try again in a moment.');
@@ -415,8 +481,8 @@ app.post('/api/forgot-password', rateLimit('forgot', 5, 15 * 60 * 1000), async (
     created_at: createdAt,
   });
 
-  // On your own computer, without an email service key, the code is shown on screen for testing.
-  // With RESEND_API_KEY set, the code never leaves the email.
+  // On your own computer, without email settings, the code is shown on screen for testing.
+  // With email settings added, the code is only sent by email.
   res.json({ ...generic, email_sent: result.sent, ...(result.sent ? {} : { dev_code: code }) });
 });
 
@@ -464,38 +530,35 @@ app.post('/api/reset-password', rateLimit('reset', 10, 15 * 60 * 1000), async (r
 const RESET_CODE_TTL_MS = 10 * 60 * 1000;
 const RESET_CODE_MAX_ATTEMPTS = 5;
 const RESET_RESEND_COOLDOWN_MS = 60 * 1000;
+const OTP_MAX_PER_HOUR = 5;
 
 function hashResetCode(salt, code) {
   return createHash('sha256').update(`${salt}:${code}`).digest('hex');
 }
 
-async function sendResetCodeEmail(email, code) {
-  const key = process.env.RESEND_API_KEY;
-  if (!key) {
-    console.log(`[dev email] Password reset code for ${email}: ${code}`);
+// Emails are sent from your Gmail account using a Google "App Password".
+function emailConfigured() {
+  return Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD);
+}
+
+async function sendCodeEmail(email, code, purpose) {
+  if (!emailConfigured()) {
+    console.log(`[dev email] ${purpose} for ${email}: ${code}`);
     return { sent: false };
   }
-  const from = process.env.MAIL_FROM || 'Campus Noticeboard <onboarding@resend.dev>';
-  let res;
-  try {
-    res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        from,
-        to: [email],
-        subject: 'Your Campus Noticeboard password reset code',
-        text: `Your password reset code is ${code}. It is valid for 10 minutes.\n\nIf you did not ask to reset your password, you can ignore this email.`,
-      }),
-    });
-  } catch (err) {
-    throw new Error('could not reach the email service');
-  }
-  if (!res.ok) {
-    let detail = '';
-    try { detail = (await res.json()).message || ''; } catch (err) { /* ignore */ }
-    throw new Error(`email service answered ${res.status}${detail ? ': ' + detail : ''}`);
-  }
+  const mailer = nodemailer.createTransport({
+    service: 'gmail',
+    auth: {
+      user: process.env.GMAIL_USER,
+      pass: process.env.GMAIL_APP_PASSWORD.replace(/\s/g, ''),
+    },
+  });
+  await mailer.sendMail({
+    from: `Campus Noticeboard <${process.env.GMAIL_USER}>`,
+    to: email,
+    subject: `Your Campus Noticeboard ${purpose}`,
+    text: `Your ${purpose} is ${code}. It is valid for 10 minutes.\n\nIf you did not ask for it, you can ignore this email.`,
+  });
   return { sent: true };
 }
 

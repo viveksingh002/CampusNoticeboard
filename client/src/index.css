@@ -1,3 +1,4 @@
+
 /* ============ Campus Noticeboard — Lost & Found (cork board theme) ============ */
 
 :root {
@@ -1316,3 +1317,11 @@ input[type="file"] { display: none; }
   .footer-inner { padding: 16px 14px; }
 }
 .step-row .step-num { display: grid; margin: 0; font-size: 1.2rem; color: var(--ink); }
+
+
+/* Links below the login form */
+.auth-main .btn-ghost {
+  color: #b3261e !important;
+  text-decoration: underline;
+  font-weight: 700;
+}

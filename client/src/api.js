@@ -1,6 +1,6 @@
 function showSuccess(path, method) {
   const messages = [
-    [/^\/(login|register)$/, 'Welcome!'],
+    [/^\/(login|otp\/verify)$/, 'Welcome!'],
     [/^\/logout$/, 'You have been logged out.'],
     [/^\/items$/, 'Item posted successfully.'],
     [/^\/items\/\d+$/, method === 'DELETE' ? 'Item deleted.' : 'Changes saved.'],
@@ -28,6 +28,6 @@ export async function api(path, options = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Something went wrong.');
 
-  if (options.method) showSuccess(path, options.method);
+  if (options.method && !data.new_user) showSuccess(path, options.method);
   return data;
 }

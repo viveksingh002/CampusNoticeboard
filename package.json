@@ -1,4 +1,3 @@
-
 {
   "name": "campus-noticeboard",
   "version": "1.0.0",
@@ -13,6 +12,7 @@
   },
   "dependencies": {
     "express": "^5.1.0",
-    "mongodb": "^6.22.0"
+    "mongodb": "^6.22.0",
+    "nodemailer": "^11.4.1"
   }
 }
